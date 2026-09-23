@@ -1,0 +1,14 @@
+Package: claude-acct
+Version: @VERSION@
+Section: utils
+Priority: optional
+Architecture: all
+Depends: bash (>= 4.0), python3, coreutils
+Maintainer: Trevor Ogina <Trevor-crypto243@users.noreply.github.com>
+Homepage: https://github.com/Trevor-crypto243/claude-acct
+Description: Switch between signed-in Claude Code accounts
+ Claude Code stores one credential at a time, so signing into a second
+ account overwrites the first and forces a browser login to get back.
+ claude-acct parks each account's credential in a named slot and swaps
+ the live file, so switching takes no browser trip and no token is lost.
+ Settings, memory, history and MCP config stay shared across accounts.

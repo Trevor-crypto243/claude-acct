@@ -1,0 +1,14 @@
+{
+  "name": "claude-acct",
+  "version": "1.0.0",
+  "description": "Switch between signed-in Claude Code accounts instantly, without re-running the browser login.",
+  "bin": { "claude-acct": "bin/claude-acct" },
+  "files": ["bin/", "README.md", "LICENSE"],
+  "keywords": ["claude", "claude-code", "anthropic", "cli", "accounts", "auth", "profile-switcher"],
+  "repository": { "type": "git", "url": "git+https://github.com/Trevor-crypto243/claude-acct.git" },
+  "bugs": { "url": "https://github.com/Trevor-crypto243/claude-acct/issues" },
+  "homepage": "https://github.com/Trevor-crypto243/claude-acct#readme",
+  "license": "MIT",
+  "os": ["linux", "darwin"],
+  "engines": { "node": ">=14" }
+}

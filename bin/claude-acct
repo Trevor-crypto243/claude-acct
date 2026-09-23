@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# claude-acct - switch between signed-in Claude Code accounts without re-logging in.
+#
+# Claude Code keeps one credential at ~/.claude/.credentials.json, so `claude auth
+# login` overwrites whichever account is already there. This parks each account's
+# credential in a named slot and swaps the live file, which leaves settings,
+# memory, history and MCP config shared (unlike CLAUDE_CONFIG_DIR, which forks
+# all of it). Tokens are only ever copied between files; nothing is printed.
+
+set -euo pipefail
+
+CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+LIVE="$CFG/.credentials.json"
+STORE="$CFG/accounts"
+ACTIVE="$STORE/.active"
+
+mkdir -p "$STORE"; chmod 700 "$STORE"
+
+die() { printf 'claude-acct: %s\n' "$1" >&2; exit 1; }
+
+# Read one field out of `claude auth status --json` without ever echoing secrets.
+status_field() {
+  claude auth status --json 2>/dev/null | python3 -c "
+import json,sys
+try: print(json.load(sys.stdin).get('$1','') or '')
+except Exception: print('')
+" 2>/dev/null || true
+}
+
+label_now() {
+  local email plan org
+  email=$(status_field email); plan=$(status_field subscriptionType); org=$(status_field orgName)
+  [ -z "$email" ] && { echo "(not signed in)"; return; }
+  printf '%s' "$email"
+  [ -n "$plan" ] && printf ' [%s]' "$plan"
+  [ -n "$org" ] && printf ' @%s' "$org"
+  echo
+}
+
+active_name() { [ -f "$ACTIVE" ] && cat "$ACTIVE" || echo ""; }
+
+# Copy the live credential back into its slot before switching away, so a token
+# the daemon refreshed since the last switch is not lost.
+sync_back() {
+  local cur; cur=$(active_name)
+  [ -z "$cur" ] && return 0
+  [ -f "$LIVE" ] || return 0
+  [ -f "$STORE/$cur.json" ] || return 0
+  if ! cmp -s "$LIVE" "$STORE/$cur.json"; then
+    cp "$LIVE" "$STORE/$cur.json"; chmod 600 "$STORE/$cur.json"
+    echo "synced refreshed token back to '$cur'"
+  fi
+}
+
+backup_live() {
+  [ -f "$LIVE" ] || return 0
+  local b="$STORE/.backup-$(date +%Y%m%d-%H%M%S).json"
+  cp "$LIVE" "$b"; chmod 600 "$b"
+  ls -1t "$STORE"/.backup-*.json 2>/dev/null | tail -n +6 | xargs -r rm -f
+}
+
+cmd_save() {
+  local name="${1:-}"; [ -z "$name" ] && die "usage: claude-acct save <name>"
+  [ -f "$LIVE" ] || die "no credential at $LIVE - sign in first"
+  cp "$LIVE" "$STORE/$name.json"; chmod 600 "$STORE/$name.json"
+  label_now > "$STORE/$name.meta"; chmod 600 "$STORE/$name.meta"
+  echo "$name" > "$ACTIVE"
+  echo "saved '$name' -> $(cat "$STORE/$name.meta")"
+}
+
+cmd_use() {
+  local name="${1:-}"; [ -z "$name" ] && die "usage: claude-acct use <name>"
+  [ -f "$STORE/$name.json" ] || die "no account '$name' (try: claude-acct list)"
+  [ "$(active_name)" = "$name" ] && { echo "already on '$name'"; exit 0; }
+  sync_back
+  backup_live
+  cp "$STORE/$name.json" "$LIVE"; chmod 600 "$LIVE"
+  echo "$name" > "$ACTIVE"
+  echo "switched to '$name' -> $(label_now)"
+  echo "note: already-running claude sessions keep their old token; start a new one."
+}
+
+cmd_login() {
+  local name="${1:-}"; [ -z "$name" ] && die "usage: claude-acct login <name>"
+  sync_back; backup_live
+  claude auth login
+  cmd_save "$name"
+}
+
+cmd_list() {
+  local cur; cur=$(active_name)
+  local found=0
+  for f in "$STORE"/*.json; do
+    [ -e "$f" ] || continue
+    local n; n=$(basename "$f" .json)
+    case "$n" in .backup-*) continue;; esac
+    found=1
+    local meta="(unknown)"; [ -f "$STORE/$n.meta" ] && meta=$(cat "$STORE/$n.meta")
+    if [ "$n" = "$cur" ]; then printf '* %-10s %s\n' "$n" "$meta"
+    else printf '  %-10s %s\n' "$n" "$meta"; fi
+  done
+  [ "$found" = 0 ] && echo "no accounts saved yet - run: claude-acct save <name>"
+  return 0
+}
+
+case "${1:-}" in
+  save)    shift; cmd_save "${1:-}";;
+  use|switch) shift; cmd_use "${1:-}";;
+  login)   shift; cmd_login "${1:-}";;
+  list|ls) cmd_list;;
+  current) echo "$(active_name)  ->  $(label_now)";;
+  rm)      shift; n="${1:-}"; [ -z "$n" ] && die "usage: claude-acct rm <name>"
+           rm -f "$STORE/$n.json" "$STORE/$n.meta"; echo "removed '$n'";;
+  ""|-h|--help|help)
+    cat <<'USAGE'
+claude-acct - switch Claude Code accounts without re-logging in
+
+  claude-acct save <name>     store the currently signed-in account under <name>
+  claude-acct login <name>    run the browser login, then store it as <name>
+  claude-acct use <name>      switch the live credential to <name>
+  claude-acct list            show stored accounts (* = active)
+  claude-acct current         show which account is live right now
+  claude-acct rm <name>       forget a stored account
+
+Typical first run:
+  claude-acct save max        # park the account you are on now
+  claude-acct login pro       # browser once, stored as 'pro'
+  claude-acct use max         # back to the first one, no browser
+
+Credentials live in ~/.claude/accounts (dir 700, files 600). Never commit it.
+USAGE
+    ;;
+  *) die "unknown command '${1}' - try: claude-acct --help";;
+esac
