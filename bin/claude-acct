@@ -39,13 +39,35 @@ label_now() {
 
 active_name() { [ -f "$ACTIVE" ] && cat "$ACTIVE" || echo ""; }
 
-# Copy the live credential back into its slot before switching away, so a token
-# the daemon refreshed since the last switch is not lost.
-sync_back() {
-  local cur; cur=$(active_name)
-  [ -z "$cur" ] && return 0
+# Which stored slot holds the credential that is live right now. The .active
+# marker goes stale whenever someone signs in with `claude auth login` directly,
+# so identify the live account from the credential itself: an identical file
+# first, then a slot whose saved label matches the signed-in account. Prints
+# nothing if the live account was never saved.
+live_slot() {
   [ -f "$LIVE" ] || return 0
-  [ -f "$STORE/$cur.json" ] || return 0
+  local f n
+  for f in "$STORE"/*.json; do
+    [ -e "$f" ] || continue
+    n=$(basename "$f" .json); case "$n" in .backup-*) continue;; esac
+    cmp -s "$LIVE" "$f" && { echo "$n"; return 0; }
+  done
+  local now; now=$(label_now)
+  [ "$now" = "(not signed in)" ] && return 0
+  for f in "$STORE"/*.meta; do
+    [ -e "$f" ] || continue
+    [ "$(cat "$f")" = "$now" ] && { basename "$f" .meta; return 0; }
+  done
+  return 0
+}
+
+# Copy the live credential back into its own slot before switching away, so a
+# token refreshed since the last switch is not lost. Only ever writes to the slot
+# that belongs to the live account: never trust .active here, or a stale marker
+# would overwrite another account's credential with this one.
+sync_back() {
+  local cur; cur=$(live_slot)
+  [ -z "$cur" ] && return 0
   if ! cmp -s "$LIVE" "$STORE/$cur.json"; then
     cp "$LIVE" "$STORE/$cur.json"; chmod 600 "$STORE/$cur.json"
     echo "synced refreshed token back to '$cur'"
@@ -71,8 +93,11 @@ cmd_save() {
 cmd_use() {
   local name="${1:-}"; [ -z "$name" ] && die "usage: claude-acct use <name>"
   [ -f "$STORE/$name.json" ] || die "no account '$name' (try: claude-acct list)"
-  [ "$(active_name)" = "$name" ] && { echo "already on '$name'"; exit 0; }
   sync_back
+  if [ "$(live_slot)" = "$name" ]; then
+    echo "$name" > "$ACTIVE"
+    echo "already on '$name' -> $(label_now)"; exit 0
+  fi
   backup_live
   cp "$STORE/$name.json" "$LIVE"; chmod 600 "$LIVE"
   echo "$name" > "$ACTIVE"
@@ -88,7 +113,7 @@ cmd_login() {
 }
 
 cmd_list() {
-  local cur; cur=$(active_name)
+  local cur; cur=$(live_slot)
   local found=0
   for f in "$STORE"/*.json; do
     [ -e "$f" ] || continue
@@ -104,12 +129,12 @@ cmd_list() {
 }
 
 case "${1:-}" in
-  save)    shift; cmd_save "${1:-}";;
-  use|switch) shift; cmd_use "${1:-}";;
-  login)   shift; cmd_login "${1:-}";;
-  list|ls) cmd_list;;
-  current) echo "$(active_name)  ->  $(label_now)";;
-  rm)      shift; n="${1:-}"; [ -z "$n" ] && die "usage: claude-acct rm <name>"
+  save|--save) shift; cmd_save "${1:-}";;
+  use|--use|switch) shift; cmd_use "${1:-}";;
+  login|--login) shift; cmd_login "${1:-}";;
+  list|ls|--list|-l) cmd_list;;
+  current|--current) n=$(live_slot); echo "${n:-(unsaved)}  ->  $(label_now)";;
+  rm|--rm)    shift; n="${1:-}"; [ -z "$n" ] && die "usage: claude-acct rm <name>"
            rm -f "$STORE/$n.json" "$STORE/$n.meta"; echo "removed '$n'";;
   ""|-h|--help|help)
     cat <<'USAGE'
